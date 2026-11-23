@@ -509,8 +509,44 @@ final class LogiReceiverConnectionStateTests: XCTestCase {
         XCTAssertFalse(LogiDeviceSession.isPermissionDeniedIOReturn(kIOReturnTimeout))
 
         XCTAssertTrue(LogiDeviceSession.requiresUnlockedKeyboardClient(usagePage: 0x0001, usage: 0x0006))
+        XCTAssertTrue(LogiDeviceSession.requiresUnlockedKeyboardClient(
+            usagePage: 0x0001,
+            usage: 0x0002,
+            deviceUsagePairs: [
+                LogiHIDUsagePair(usagePage: 0x0001, usage: 0x0002),
+                LogiHIDUsagePair(usagePage: 0x0001, usage: 0x0006),
+            ]
+        ))
         XCTAssertFalse(LogiDeviceSession.requiresUnlockedKeyboardClient(usagePage: 0x0001, usage: 0x0002))
         XCTAssertFalse(LogiDeviceSession.requiresUnlockedKeyboardClient(usagePage: 0xFF00, usage: 0x0001))
+    }
+
+    func testTransientSecureEventInputPreservesAlreadyInitializedSession() {
+        // An active session opened while unrestricted and already past REPROG init must NOT be
+        // torn down when a post-init SetReport hits 0xe00002e2 during transient SecureEventInput
+        // (e.g. browser password field), because XNU IOHIDLibUserClient automatically restores
+        // fValid=true and queue state 0x0 as soon as SecureEventInput ends.
+        XCTAssertFalse(LogiDeviceSession.shouldReopenSessionOnPermissionDenied(
+            openedWhileAccessRestricted: false,
+            reprogInitComplete: true,
+            isAccessCurrentlyRestricted: true
+        ))
+        // Sessions opened while restricted, still in init, or denied when not restricted must reopen.
+        XCTAssertTrue(LogiDeviceSession.shouldReopenSessionOnPermissionDenied(
+            openedWhileAccessRestricted: true,
+            reprogInitComplete: true,
+            isAccessCurrentlyRestricted: true
+        ))
+        XCTAssertTrue(LogiDeviceSession.shouldReopenSessionOnPermissionDenied(
+            openedWhileAccessRestricted: false,
+            reprogInitComplete: false,
+            isAccessCurrentlyRestricted: true
+        ))
+        XCTAssertTrue(LogiDeviceSession.shouldReopenSessionOnPermissionDenied(
+            openedWhileAccessRestricted: false,
+            reprogInitComplete: true,
+            isAccessCurrentlyRestricted: false
+        ))
     }
 
     func testUnlockRecoveryActionAndBoundedRetries() {

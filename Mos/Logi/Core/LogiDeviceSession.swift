@@ -204,6 +204,8 @@ class LogiDeviceSession {
 
     // MARK: - Lock Screen / Permission-Denied Recovery & BLE Idle Tracking
     private(set) var needsSessionReopen: Bool = false
+    private(set) var openedWhileAccessRestricted: Bool = false
+    private(set) var needsPostRestrictionProbe: Bool = false
     private var isTearingDown: Bool = false
     private var reprogFeatureUnsupported: Bool = false
     private var bleIncompleteRediscoveryCount: Int = 0
@@ -787,7 +789,12 @@ class LogiDeviceSession {
         }
 
         bleStandardUndivertGuardTargets = activeTargets
-        sendBLEUndivertGuardReportingQueries(for: activeTargets)
+        if isSubjectToKeyboardHIDRestriction {
+            markPostRestrictionProbeNeeded()
+            LogiSessionManager.shared.scheduleRestrictionClearWatch()
+        } else {
+            sendBLEUndivertGuardReportingQueries(for: activeTargets)
+        }
         scheduleBLEUndivertGuardTick(
             expectedTargets: activeTargets,
             generation: generation,
@@ -1112,10 +1119,16 @@ class LogiDeviceSession {
 
         setupInputReportCallback()
 
-        if Self.requiresUnlockedKeyboardClient(usagePage: usagePage, usage: usage),
-           LogiSessionManager.shared.isScreenLocked {
+        if Self.requiresUnlockedKeyboardClient(
+            usagePage: usagePage,
+            usage: usage,
+            deviceUsagePairs: deviceUsagePairs
+        ), LogiSessionManager.shared.isKeyboardHIDAccessRestricted {
+            openedWhileAccessRestricted = true
             needsSessionReopen = true
-            LogiDebugPanel.log("\(tag) Composite keyboard-primary HID session opened while screen locked; flagged for post-unlock reopen")
+            LogiDebugPanel.log("\(tag) Composite keyboard-conforming HID session opened while keyboard HID access restricted; deferring handshake until restriction clears")
+            LogiSessionManager.shared.scheduleRestrictionClearWatch()
+            return
         }
 
         // 标记初次 discovery 开始 (覆盖 receiver enumeration + BLE direct discovery + 缓存验证),
@@ -1231,8 +1244,51 @@ class LogiDeviceSession {
         return result == kIOReturnNotPermitted || result == kIOReturnNotPrivileged
     }
 
-    static func requiresUnlockedKeyboardClient(usagePage: Int, usage: Int) -> Bool {
-        return usagePage == 0x0001 && usage == 0x0006
+    static func requiresUnlockedKeyboardClient(
+        usagePage: Int,
+        usage: Int,
+        deviceUsagePairs: [LogiHIDUsagePair] = []
+    ) -> Bool {
+        if usagePage == 0x0001 && usage == 0x0006 {
+            return true
+        }
+        return deviceUsagePairs.contains(LogiHIDUsagePair(usagePage: 0x0001, usage: 0x0006))
+    }
+
+    var isSubjectToKeyboardHIDRestriction: Bool {
+        return Self.requiresUnlockedKeyboardClient(
+            usagePage: usagePage,
+            usage: usage,
+            deviceUsagePairs: deviceUsagePairs
+        ) && LogiSessionManager.shared.isKeyboardHIDAccessRestricted
+    }
+
+    /// Decide whether a `kIOReturnNotPermitted` / `kIOReturnNotPrivileged` error on `SetReport`
+    /// requires tearing down and reopening the `IOHIDManager` session, or whether the existing
+    /// `IOHIDLibUserClient` should be preserved until transient `SecureEventInput` clears.
+    ///
+    /// When macOS enters `SecureEventInput` (e.g. a browser password field is focused), XNU's
+    /// `IOHIDLibUserClient::resourceNotificationGated` temporarily sets `fValid = false` on any
+    /// device conforming to `GenericDesktop/Keyboard (0x01/0x06)` and automatically restores
+    /// `fValid = true` (`setStateForQueues: 0x0`) as soon as `SecureEventInput` ends — provided
+    /// the session was originally opened while unrestricted and already completed initialization.
+    static func shouldReopenSessionOnPermissionDenied(
+        openedWhileAccessRestricted: Bool,
+        reprogInitComplete: Bool,
+        isAccessCurrentlyRestricted: Bool
+    ) -> Bool {
+        if openedWhileAccessRestricted || !reprogInitComplete {
+            return true
+        }
+        return !isAccessCurrentlyRestricted
+    }
+
+    func markPostRestrictionProbeNeeded() {
+        needsPostRestrictionProbe = true
+    }
+
+    func clearPostRestrictionProbe() {
+        needsPostRestrictionProbe = false
     }
 
     static func shouldRecoverIncompleteCandidateSession(
@@ -1260,22 +1316,44 @@ class LogiDeviceSession {
     private func recordIOReturnStatus(_ result: IOReturn, context: String) {
         guard !isTearingDown else { return }
         if result == kIOReturnSuccess {
+            needsPostRestrictionProbe = false
             if !needsSessionReopen {
                 LogiSessionManager.shared.noteSessionSendSucceeded()
             }
             return
         }
         guard Self.isPermissionDeniedIOReturn(result) else { return }
-        needsSessionReopen = true
-        if discoveryInFlight {
-            cancelInflightDiscovery()
-            setDiscoveryInFlight(false)
+        let accessRestricted = LogiSessionManager.shared.isKeyboardHIDAccessRestricted
+        if Self.shouldReopenSessionOnPermissionDenied(
+            openedWhileAccessRestricted: openedWhileAccessRestricted,
+            reprogInitComplete: reprogInitComplete,
+            isAccessCurrentlyRestricted: accessRestricted
+        ) {
+            needsSessionReopen = true
+            if discoveryInFlight {
+                cancelInflightDiscovery()
+                setDiscoveryInFlight(false)
+            }
+            LogiDebugPanel.log(
+                device: deviceInfo.name,
+                type: .warning,
+                message: "HID setReport denied (\(String(format: "0x%08x", result))) during \(context); session marked for reopen"
+            )
+        } else {
+            needsPostRestrictionProbe = true
+            reportingQueryTimer?.invalidate()
+            reportingQueryTimer = nil
+            for slot in Array(receiverWakeProbeTimeouts.keys) {
+                cancelReceiverWakeProbe(slot: slot)
+            }
+            pendingBLEUndivertGuardQueries.removeAll()
+            LogiSessionManager.shared.recomputeAndNotifyActivityState()
+            LogiDebugPanel.log(
+                device: deviceInfo.name,
+                type: .warning,
+                message: "HID setReport transiently denied (\(String(format: "0x%08x", result))) during \(context) while keyboard HID access restricted; preserving active session"
+            )
         }
-        LogiDebugPanel.log(
-            device: deviceInfo.name,
-            type: .warning,
-            message: "HID setReport denied (\(String(format: "0x%08x", result))) during \(context); session marked for reopen"
-        )
         LogiSessionManager.shared.noteSessionPermissionDenied(self, ioreturn: result)
     }
 
@@ -1781,6 +1859,11 @@ class LogiDeviceSession {
             lastBLEInputTimestamp = timestamp
             lastBLEWakeSyncTimestamp = timestamp
         }
+        if isSubjectToKeyboardHIDRestriction {
+            markPostRestrictionProbeNeeded()
+            LogiSessionManager.shared.scheduleRestrictionClearWatch()
+            return
+        }
         let savedDeviceIndex = deviceIndex
         deviceIndex = slot
         defer { deviceIndex = savedDeviceIndex }
@@ -1796,6 +1879,11 @@ class LogiDeviceSession {
     /// are detected and repaired immediately.
     func triggerImmediateWakeProbe(reason: String) {
         guard isHIDPPCandidate, !discoveryInFlight else { return }
+        if isSubjectToKeyboardHIDRestriction {
+            markPostRestrictionProbeNeeded()
+            LogiSessionManager.shared.scheduleRestrictionClearWatch()
+            return
+        }
         let now = Self.continuousTimestamp()
         let slots: [UInt8]
         switch connectionMode {
@@ -1818,7 +1906,11 @@ class LogiDeviceSession {
             let expected = receiverWakeExpectedCIDs
             if expected.isEmpty {
                 if connectionMode == .bleDirect,
-                   Self.requiresUnlockedKeyboardClient(usagePage: usagePage, usage: usage) {
+                   Self.requiresUnlockedKeyboardClient(
+                       usagePage: usagePage,
+                       usage: usage,
+                       deviceUsagePairs: deviceUsagePairs
+                   ) {
                     sendRequest(featureIndex: 0x00, functionId: 1)
                 }
                 continue
@@ -3641,6 +3733,10 @@ class LogiDeviceSession {
            !needsSessionReopen,
            bleIncompleteRediscoveryCount < Self.maxBLEIncompleteRediscoveryAttempts,
            lastBLEIncompleteRediscoveryTime == 0 || (now - lastBLEIncompleteRediscoveryTime) >= Self.bleIncompleteRediscoveryCooldown {
+            if isSubjectToKeyboardHIDRestriction {
+                LogiSessionManager.shared.scheduleRestrictionClearWatch()
+                return
+            }
             bleIncompleteRediscoveryCount += 1
             lastBLEIncompleteRediscoveryTime = now
             LogiDebugPanel.log("[\(deviceInfo.name)] BLE input received on incomplete session; retrying discovery (#\(bleIncompleteRediscoveryCount))")
@@ -3659,6 +3755,9 @@ class LogiDeviceSession {
         guard report.count >= 1 else { return }
         if needsSessionReopen {
             LogiSessionManager.shared.noteSessionActivityWhileBlocked(self, at: Self.continuousTimestamp())
+        } else if needsPostRestrictionProbe, !LogiSessionManager.shared.isKeyboardHIDAccessRestricted {
+            clearPostRestrictionProbe()
+            triggerImmediateWakeProbe(reason: "input activity after keyboard HID access restriction cleared")
         }
         if connectionMode == .bleDirect,
            report[0] != Self.hidppShortReportId,
@@ -4146,6 +4245,11 @@ class LogiDeviceSession {
               currentReceiverTargetIsConnected,
               !discoveredControls.isEmpty,
               featureIndex[Self.featureReprogV4] != nil else { return }
+        if isSubjectToKeyboardHIDRestriction {
+            markPostRestrictionProbeNeeded()
+            LogiSessionManager.shared.scheduleRestrictionClearWatch()
+            return
+        }
         if reportingQueryTimer != nil { return }
         LogiDebugPanel.log("[\(deviceInfo.name)] Refreshing reporting state (throttled)")
         startReportingQuery()
