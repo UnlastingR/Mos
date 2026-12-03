@@ -135,6 +135,7 @@ internal class LogiSessionManager {
             permissionRetryCount = 0
             lazyActivityRecoveryCount = 0
             lastLazyActivityRecoveryTime = 0
+            isRecording = false
             deliveryModes.resetAll()
         }
 
@@ -275,7 +276,11 @@ internal class LogiSessionManager {
 
     private func performUnlockRecovery() {
         guard isActive, !screenLockObserved else { return }
-        if Self.queryScreenLocked(), unlockSettlePollCount < Self.maxUnlockSettlePolls {
+        if Self.queryScreenLocked() {
+            guard unlockSettlePollCount < Self.maxUnlockSettlePolls else {
+                unlockSettlePollCount = 0
+                return
+            }
             unlockSettlePollCount += 1
             scheduleUnlockRecovery(delay: Self.unlockRecoveryDelay)
             return

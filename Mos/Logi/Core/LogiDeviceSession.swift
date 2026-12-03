@@ -1168,6 +1168,7 @@ class LogiDeviceSession {
             self.discoveryTimer = nil
             guard self.pendingCacheValidation != nil else { return }
             self.pendingCacheValidation = nil
+            self.featureIndex.removeAll()
             LogiDebugPanel.log("\(tag) Cache validation ping timed out; falling back to feature discovery")
             self.startFreshDiscovery(tag: tag)
         }
@@ -1295,13 +1296,12 @@ class LogiDeviceSession {
         connectionMode: ConnectionMode,
         handshakeComplete: Bool,
         reprogInitComplete: Bool,
-        reprogFeatureUnsupported: Bool
+        reprogFeatureUnsupported: Bool,
+        isActivityInProgress: Bool
     ) -> Bool {
+        if connectionMode == .bleDirect && isActivityInProgress { return false }
         if !handshakeComplete { return true }
-        if connectionMode == .bleDirect && !reprogInitComplete && !reprogFeatureUnsupported {
-            return true
-        }
-        return false
+        return connectionMode == .bleDirect && !reprogInitComplete && !reprogFeatureUnsupported
     }
 
     var needsPostSleepHandshakeRecovery: Bool {
@@ -1309,7 +1309,8 @@ class LogiDeviceSession {
             connectionMode: connectionMode,
             handshakeComplete: handshakeComplete,
             reprogInitComplete: reprogInitComplete,
-            reprogFeatureUnsupported: reprogFeatureUnsupported
+            reprogFeatureUnsupported: reprogFeatureUnsupported,
+            isActivityInProgress: isActivityInProgress
         )
     }
 

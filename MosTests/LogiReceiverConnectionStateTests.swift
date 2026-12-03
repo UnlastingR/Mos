@@ -623,25 +623,36 @@ final class LogiReceiverConnectionStateTests: XCTestCase {
             connectionMode: .bleDirect,
             handshakeComplete: false,
             reprogInitComplete: false,
-            reprogFeatureUnsupported: false
+            reprogFeatureUnsupported: false,
+            isActivityInProgress: false
         ))
         XCTAssertTrue(LogiDeviceSession.shouldRecoverIncompleteCandidateSession(
             connectionMode: .bleDirect,
             handshakeComplete: true,
             reprogInitComplete: false,
-            reprogFeatureUnsupported: false
+            reprogFeatureUnsupported: false,
+            isActivityInProgress: false
         ))
         XCTAssertFalse(LogiDeviceSession.shouldRecoverIncompleteCandidateSession(
             connectionMode: .bleDirect,
             handshakeComplete: true,
             reprogInitComplete: false,
-            reprogFeatureUnsupported: true
+            reprogFeatureUnsupported: true,
+            isActivityInProgress: false
         ))
         XCTAssertFalse(LogiDeviceSession.shouldRecoverIncompleteCandidateSession(
             connectionMode: .bleDirect,
             handshakeComplete: true,
             reprogInitComplete: true,
-            reprogFeatureUnsupported: false
+            reprogFeatureUnsupported: false,
+            isActivityInProgress: false
+        ))
+        XCTAssertFalse(LogiDeviceSession.shouldRecoverIncompleteCandidateSession(
+            connectionMode: .bleDirect,
+            handshakeComplete: false,
+            reprogInitComplete: false,
+            reprogFeatureUnsupported: false,
+            isActivityInProgress: true
         ))
     }
 
