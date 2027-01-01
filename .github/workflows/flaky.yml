@@ -10,8 +10,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: fix, ref: 28a9f120ca462359c88f457f214008ccf6caf479 }
-          - { name: base, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821 }
+          - { name: fix-1, ref: 28a9f120ca462359c88f457f214008ccf6caf479 }
+          - { name: base-1, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821 }
+          - { name: fix-2, ref: 28a9f120ca462359c88f457f214008ccf6caf479 }
+          - { name: base-2, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821 }
+          - { name: fix-3, ref: 28a9f120ca462359c88f457f214008ccf6caf479 }
+          - { name: base-3, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821 }
     name: ${{ matrix.name }}
     runs-on: macos-15-intel
     timeout-minutes: 40
