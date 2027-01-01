@@ -1,0 +1,36 @@
+name: Full tests (temporary)
+on:
+  push:
+    branches: [ci-check-lock-screen-full]
+permissions:
+  contents: read
+jobs:
+  full:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fix-intel, ref: 28a9f120ca462359c88f457f214008ccf6caf479, os: macos-15-intel }
+          - { name: base-intel, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821, os: macos-15-intel }
+          - { name: base-arm, ref: 86212e02ed5f67f0cad6caf738d4353e29c4a821, os: macos-26 }
+          - { name: fix-arm, ref: 28a9f120ca462359c88f457f214008ccf6caf479, os: macos-26 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with: { ref: "${{ matrix.ref }}", fetch-depth: 0 }
+      - name: Select Xcode
+        run: |
+          BEST="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          [ -n "$BEST" ] && sudo xcode-select -s "$BEST"
+          xcodebuild -version; sw_vers
+      - name: Full Debug test plan
+        run: |
+          RC=0
+          xcodebuild -scheme Debug -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/r.xcresult" \
+            DEVELOPMENT_TEAM="" CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO ENABLE_HARDENED_RUNTIME=NO \
+            test > "$RUNNER_TEMP/test.log" 2>&1 || RC=$?
+          grep -E "error:|Executed [0-9]+ tests|TEST (SUCCEEDED|FAILED)|LogiTeardownTests.*(Handshake|Keyboard)|warning:.*Logi(Device|Session)" "$RUNNER_TEMP/test.log" | sort | uniq -c | tail -80 || true; tail -15 "$RUNNER_TEMP/test.log"
+          exit $RC
