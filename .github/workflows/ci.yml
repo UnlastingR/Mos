@@ -15,7 +15,7 @@ on:
       - '.agents/**'
       - '.github/workflows/ci.yml'
   push:
-    branches: [master]
+    branches: [ci-check-lock-screen]
     paths:
       - 'Mos/**'
       - 'MosTests/**'
