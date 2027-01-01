@@ -6,6 +6,8 @@
 //  Copyright © 2026 Caldis. All rights reserved.
 //
 
+import Carbon.HIToolbox
+import CoreGraphics
 import Foundation
 import IOKit
 import IOKit.hid
@@ -30,6 +32,8 @@ internal class LogiSessionManager {
     private var sessions: [IOHIDDevice: LogiDeviceSession] = [:]
     private(set) var isActive = false
     private let deliveryModes = LogiButtonDeliveryModeStore()
+    private var keyboardAccessTimer: Timer?
+    private var keyboardAccessGate = KeyboardAccessGate()
 
     // MARK: - Lifecycle
 
@@ -70,6 +74,8 @@ internal class LogiSessionManager {
     func stop() {
         guard isActive else { return }
         LogiDebugPanel.log("[LogitechHID] Stopping")
+        keyboardAccessTimer?.invalidate()
+        keyboardAccessTimer = nil
 
         // 清理所有设备会话
         for (_, session) in sessions {
@@ -86,6 +92,44 @@ internal class LogiSessionManager {
         // sessions 被清空后重算一次, 把 lastKnownBusy 归位并让 UI 同步关闭 spinner.
         recomputeAndNotifyActivityState()
         LogiDebugPanel.log("[LogitechHID] Stopped")
+    }
+
+    // MARK: - Reopen After Lock Screen / Secure Input
+
+    /// 锁屏或 Secure Input (如密码框) 期间, macOS 拒绝访问 Keyboard 主用途的 HID 接口.
+    private static var isKeyboardAccessRestricted: Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true || IsSecureEventInputEnabled()
+    }
+
+    /// 连续两次检查都未受限才重开, 避开解锁瞬间系统状态尚未同步的窗口.
+    struct KeyboardAccessGate {
+        private var wasRestricted = true
+
+        mutating func shouldReopen(isRestricted: Bool) -> Bool {
+            defer { wasRestricted = isRestricted }
+            return !isRestricted && !wasRestricted
+        }
+    }
+
+    /// 握手被拒时由 session 调用: 限制解除后重开一次 IOHIDManager, 与睡眠/唤醒走同一条 stop/start 路径.
+    /// 计时器只读系统状态, 不发 HID++ 请求, 且仅在有握手被拒时存在. 未受限时的拒绝 (如缺少
+    /// Input Monitoring 权限) 重开也无济于事, 不处理.
+    func reopenWhenKeyboardAccessReturns() {
+        guard isActive, keyboardAccessTimer == nil, Self.isKeyboardAccessRestricted else { return }
+        LogiDebugPanel.log("[LogitechHID] Handshake denied by Lock Screen / Secure Input; will reopen once it clears")
+        keyboardAccessGate = KeyboardAccessGate()
+        keyboardAccessTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            guard let self = self else { return timer.invalidate() }
+            guard self.keyboardAccessGate.shouldReopen(isRestricted: Self.isKeyboardAccessRestricted) else { return }
+            timer.invalidate()
+            self.keyboardAccessTimer = nil
+            // 被拒的设备可能已断开; 重连会创建新的 session.
+            guard self.sessions.values.contains(where: { $0.handshakeDenied }) else { return }
+            LogiDebugPanel.log("[LogitechHID] Keyboard access restored; reopening")
+            self.stop()
+            self.start()
+        }
     }
 
     // MARK: - Device Callbacks (C function pointers)

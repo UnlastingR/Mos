@@ -1,3 +1,4 @@
+import IOKit
 import XCTest
 @testable import Mos_Debug
 
@@ -350,5 +351,60 @@ final class LogiTeardownTests: XCTestCase {
             )
             XCTAssertEqual(session.isHIDPPCandidate, hasMouseCollection)
         }
+    }
+
+    // MARK: - Handshake denied on the Lock Screen / during Secure Input
+
+    private func makeBLESession(usage: Int, sendFailure: IOReturn) -> LogiDeviceSession {
+        let session = LogiDeviceSession(
+            testingDeviceInfo: InputDevice(vendorId: 0x046D, productId: 0xB015, name: "M720 Triathlon"),
+            connectionMode: .bleDirect,
+            usagePage: 0x0001,
+            usage: usage,
+            hasMouseCollection: true,
+            transport: "Bluetooth Low Energy",
+            initialSlot: 0xFF
+        )
+        session.testingReportSink = { _ in }
+        session.testingSendRequestShouldSucceed = false
+        session.testingSendFailureResult = sendFailure
+        return session
+    }
+
+    func testHandshakeDenied_onlyForKeyboardPrimaryBLEWithNotPermitted() {
+        let denied = makeBLESession(usage: 0x0006, sendFailure: kIOReturnNotPermitted)
+        denied.rediscoverFeatures()
+        XCTAssertTrue(denied.handshakeDenied)
+        denied.teardown()
+
+        let otherError = makeBLESession(usage: 0x0006, sendFailure: kIOReturnError)
+        otherError.rediscoverFeatures()
+        XCTAssertFalse(otherError.handshakeDenied)
+        otherError.teardown()
+
+        // Mouse-primary BLE mice are not subject to the keyboard restriction.
+        let mousePrimary = makeBLESession(usage: 0x0002, sendFailure: kIOReturnNotPermitted)
+        mousePrimary.rediscoverFeatures()
+        XCTAssertFalse(mousePrimary.handshakeDenied)
+        mousePrimary.teardown()
+    }
+
+    /// Secure Input only pauses a session that already finished its handshake; macOS restores
+    /// access by itself, so it must not be reopened.
+    func testHandshakeDenied_ignoresDenialAfterHandshake() {
+        let session = makeBLESession(usage: 0x0006, sendFailure: kIOReturnNotPermitted)
+        session.configureSlotForTests(slot: 0xFF, divertableCIDs: [0x005B])
+        session.refreshReportingState()
+        XCTAssertFalse(session.handshakeDenied)
+        session.teardown()
+    }
+
+    func testKeyboardAccessGate_reopensOnlyAfterTwoClearChecks() {
+        var gate = LogiSessionManager.KeyboardAccessGate()
+        XCTAssertFalse(gate.shouldReopen(isRestricted: true))
+        XCTAssertFalse(gate.shouldReopen(isRestricted: false))
+        XCTAssertFalse(gate.shouldReopen(isRestricted: true))
+        XCTAssertFalse(gate.shouldReopen(isRestricted: false))
+        XCTAssertTrue(gate.shouldReopen(isRestricted: false))
     }
 }
