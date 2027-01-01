@@ -502,6 +502,7 @@ class LogiDeviceSession {
     #if DEBUG
     internal var testingReportSink: (([UInt8]) -> Void)?
     internal var testingSendRequestShouldSucceed: Bool = true
+    internal var testingSendFailureResult: IOReturn = kIOReturnError
 
     internal init(
         testingDeviceInfo: InputDevice,
@@ -523,6 +524,14 @@ class LogiDeviceSession {
         self.deviceIndex = initialSlot
     }
     #endif
+
+    /// 握手期间的写入被系统以 `kIOReturnNotPermitted` 拒绝. 锁屏或 Secure Input 期间, macOS 会拒绝
+    /// 访问 PrimaryUsage 为 Keyboard 的接口 (如 M720), 此时握手无法完成, 也不会自行重试.
+    private(set) var handshakeDenied = false
+
+    private var isKeyboardPrimaryBLE: Bool {
+        return connectionMode == .bleDirect && usagePage == 0x0001 && usage == 0x0006
+    }
 
     /// 是否为 HID++ 候选接口
     var isHIDPPCandidate: Bool {
@@ -1352,7 +1361,7 @@ class LogiDeviceSession {
             #if DEBUG
             if let sink = testingReportSink {
                 sink(report)
-                result = testingSendRequestShouldSucceed ? kIOReturnSuccess : kIOReturnError
+                result = testingSendRequestShouldSucceed ? kIOReturnSuccess : testingSendFailureResult
             } else if let hidDevice {
                 result = IOHIDDeviceSetReport(
                     hidDevice, kIOHIDReportTypeOutput,
@@ -1414,6 +1423,10 @@ class LogiDeviceSession {
         let resultStr = result == kIOReturnSuccess ? "OK" : String(format: "0x%08x", result)
         let decoded = decodeRequest(featureIndex: featureIndex, functionId: functionId, params: params)
         LogiDebugPanel.log(device: deviceInfo.name, type: .tx, message: "TX: \(hex)... -> \(resultStr)", decoded: decoded)
+        if result == kIOReturnNotPermitted, isKeyboardPrimaryBLE, !reprogInitComplete {
+            handshakeDenied = true
+            LogiSessionManager.shared.reopenWhenKeyboardAccessReturns()
+        }
         return result == kIOReturnSuccess
     }
 
